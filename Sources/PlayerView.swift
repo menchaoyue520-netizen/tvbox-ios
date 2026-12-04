@@ -47,16 +47,17 @@ final class PlayerModel: ObservableObject {
         ])
         let item = AVPlayerItem(asset: asset)
         itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
-            if item.status == .failed { self?.failed = true }
+            guard item.status == .failed else { return }
+            DispatchQueue.main.async { self?.failed = true }
         }
         player.replaceCurrentItem(with: item)
         self.speed = speed
-        player.rate = Float(speed)
         if startAt > 1 {
             player.seek(to: CMTime(seconds: startAt, preferredTimescale: 600),
                         toleranceBefore: .zero, toleranceAfter: .zero)
         }
         player.play()
+        player.rate = Float(speed)
         isPlaying = true
     }
 
