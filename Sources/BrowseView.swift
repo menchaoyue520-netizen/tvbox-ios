@@ -189,7 +189,7 @@ struct VideoRow: View {
                     image.resizable().scaledToFill()
                 default:
                     ZStack {
-                        Color.secondary.opacity(0.12)
+                        Color.gray.opacity(0.15)
                         Image(systemName: "photo").foregroundStyle(.secondary)
                     }
                 }

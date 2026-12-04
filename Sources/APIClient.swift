@@ -31,7 +31,7 @@ final class APIClient {
 
     private var queryAllowed: CharacterSet {
         var set = CharacterSet.urlQueryAllowed
-        set.removeCharacters(in: "&=+?#%")
+        set.remove(charactersIn: "&=+?#%")
         return set
     }
 
@@ -221,21 +221,16 @@ final class APIClient {
     // MARK: - 类型转换
 
     private func str(_ any: Any?) -> String {
-        switch any {
-        case let v as String: return v
-        case let v as NSNumber: return v.stringValue
-        case let v as Int: return "\(v)"
-        case let v as Double: return v.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(v))" : "\(v)"
-        default: return ""
-        }
+        guard let any else { return "" }
+        if let v = any as? String { return v }
+        if let v = any as? NSNumber { return v.stringValue }
+        return "\(any)"
     }
 
     private func int(_ any: Any?) -> Int {
-        switch any {
-        case let v as Int: return v
-        case let v as NSNumber: return v.intValue
-        case let v as String: return Int(v) ?? 0
-        default: return 0
-        }
+        guard let any else { return 0 }
+        if let v = any as? NSNumber { return v.intValue }
+        if let v = any as? String { return Int(v) ?? 0 }
+        return 0
     }
 }

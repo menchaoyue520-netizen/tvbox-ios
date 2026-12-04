@@ -52,7 +52,7 @@ struct DetailView: View {
                                         .lineLimit(1)
                                         .frame(maxWidth: .infinity, minHeight: 38)
                                         .padding(.horizontal, 6)
-                                        .background(Color.secondary.opacity(0.14))
+                                        .background(Color.gray.opacity(0.15))
                                         .clipShape(RoundedRectangle(cornerRadius: 8))
                                 }
                                 .buttonStyle(.plain)
@@ -89,7 +89,7 @@ struct DetailView: View {
                     image.resizable().scaledToFill()
                 default:
                     ZStack {
-                        Color.secondary.opacity(0.12)
+                        Color.gray.opacity(0.15)
                         Image(systemName: "photo").foregroundStyle(.secondary)
                     }
                 }
