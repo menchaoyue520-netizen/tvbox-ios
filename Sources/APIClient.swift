@@ -95,11 +95,17 @@ final class APIClient {
         var result = parsed
         if !parsed.repos.isEmpty && depth < 2 {
             for repo in parsed.repos.prefix(12) {
-                guard let sub = try? await fetchData(URL(string: repo.url) ?? url) else { continue }
+                guard let repoURL = URL(string: repo.url) else { continue }
+                guard let sub = try? await fetchData(repoURL) else { continue }
                 guard let subConfig = try? parseConfig(data: sub, groupFallback: repo.name) else { continue }
-                result.sites.append(contentsOf: subConfig.sites.filter { site in
-                    !result.sites.contains(where: { $0.key == site.key })
-                })
+                var fresh: [Site] = []
+                for site in subConfig.sites {
+                    if !result.sites.contains(where: { $0.key == site.key }),
+                       !fresh.contains(where: { $0.key == site.key }) {
+                        fresh.append(site)
+                    }
+                }
+                result.sites.append(contentsOf: fresh)
                 result.lives.append(contentsOf: subConfig.lives)
             }
         }
