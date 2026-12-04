@@ -14,6 +14,13 @@ enum APIError: LocalizedError {
     }
 }
 
+/// 解析出来的配置内容
+struct ParsedConfig {
+    var sites: [Site] = []
+    var lives: [LiveSource] = []
+    var repos: [Repo] = []
+}
+
 final class APIClient {
     static let shared = APIClient()
 
@@ -60,54 +67,108 @@ final class APIClient {
         return req
     }
 
-    private func fetchJSON(_ url: URL) async throws -> [String: Any] {
+    private func fetchData(_ url: URL) async throws -> Data {
         let (data, resp) = try await session.data(for: request(url))
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw APIError.http(http.statusCode)
         }
+        return data
+    }
+
+    private func fetchJSON(_ url: URL) async throws -> [String: Any] {
+        let data = try await fetchData(url)
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw APIError.parse("返回的不是 JSON 对象")
         }
         return obj
     }
 
-    // MARK: - 配置
+    // MARK: - 配置（单仓 / 多仓）
 
-    func loadConfig(from urlString: String) async throws -> [Site] {
+    /// 拉取配置，遇到多仓（urls 字段）会自动展开一层子仓
+    func resolveConfig(urlString: String, depth: Int = 0) async throws -> ParsedConfig {
         let text = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: text) else { throw APIError.badURL }
-        let (data, resp) = try await session.data(for: request(url))
-        if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw APIError.http(http.statusCode)
+        let data = try await fetchData(url)
+        let parsed = try parseConfig(data: data)
+
+        var result = parsed
+        if !parsed.repos.isEmpty && depth < 2 {
+            for repo in parsed.repos.prefix(12) {
+                guard let sub = try? await fetchData(URL(string: repo.url) ?? url) else { continue }
+                guard let subConfig = try? parseConfig(data: sub, groupFallback: repo.name) else { continue }
+                result.sites.append(contentsOf: subConfig.sites.filter { site in
+                    !result.sites.contains(where: { $0.key == site.key })
+                })
+                result.lives.append(contentsOf: subConfig.lives)
+            }
         }
-        return try parseConfig(data: data)
+        if result.sites.isEmpty && result.lives.isEmpty {
+            throw APIError.parse("配置里既没有可用站点，也没有直播源")
+        }
+        return result
     }
 
-    func parseConfig(data: Data) throws -> [Site] {
-        if let cfg = try? JSONDecoder().decode(ConfigFile.self, from: data), !cfg.sites.isEmpty {
-            return cfg.sites
+    func parseConfig(data: Data, groupFallback: String = "") throws -> ParsedConfig {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw APIError.parse("配置不是合法 JSON")
         }
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let arr = obj["sites"] as? [[String: Any]] else {
-            throw APIError.parse("找不到 sites 字段")
+        var result = ParsedConfig()
+
+        if let arr = obj["urls"] as? [[String: Any]] {
+            for raw in arr {
+                let url = str(raw["url"])
+                guard !url.isEmpty else { continue }
+                let name = str(raw["name"])
+                result.repos.append(Repo(name: name.isEmpty ? "仓库\(result.repos.count + 1)" : name, url: url))
+            }
         }
-        var sites: [Site] = []
-        for raw in arr {
-            let api = str(raw["api"])
-            guard !api.isEmpty else { continue }
-            let key = str(raw["key"])
-            let name = str(raw["name"])
-            sites.append(
-                Site(
-                    key: key.isEmpty ? api : key,
-                    name: name.isEmpty ? key : name,
-                    api: api,
-                    type: int(raw["type"])
+
+        if let arr = obj["sites"] as? [[String: Any]] {
+            for raw in arr {
+                let api = str(raw["api"])
+                guard !api.isEmpty else { continue }
+                let key = str(raw["key"])
+                let name = str(raw["name"])
+                let group = str(raw["group"])
+                result.sites.append(
+                    Site(
+                        key: key.isEmpty ? api : key,
+                        name: name.isEmpty ? key : name,
+                        api: api,
+                        type: int(raw["type"]),
+                        group: group.isEmpty ? groupFallback : group
+                    )
                 )
-            )
+            }
         }
-        guard !sites.isEmpty else { throw APIError.parse("配置里没有可用站点") }
-        return sites
+
+        if let arr = obj["lives"] as? [[String: Any]] {
+            for raw in arr {
+                let url = str(raw["url"])
+                guard !url.isEmpty else { continue }
+                let name = str(raw["name"])
+                let group = str(raw["group"])
+                result.lives.append(
+                    LiveSource(
+                        name: name.isEmpty ? "直播" : name,
+                        url: url,
+                        group: group.isEmpty ? (name.isEmpty ? "直播" : name) : group,
+                        type: int(raw["type"])
+                    )
+                )
+            }
+        }
+
+        if !result.sites.isEmpty {
+            // 补上站点分组的前缀，避免多个仓同名
+            if !groupFallback.isEmpty {
+                for i in result.sites.indices where result.sites[i].group.isEmpty {
+                    result.sites[i].group = groupFallback
+                }
+            }
+        }
+        return result
     }
 
     // MARK: - 分类
@@ -150,12 +211,25 @@ final class APIClient {
             guard !vodID.isEmpty, !name.isEmpty else { return nil }
             return VideoItem(
                 siteKey: site.key,
+                siteName: site.name,
                 vodID: vodID,
                 name: name,
-                pic: str(raw["vod_pic"]),
-                remarks: str(raw["vod_remarks"])
+                pic: normalizePic(str(raw["vod_pic"])),
+                remarks: str(raw["vod_remarks"]),
+                year: str(raw["vod_year"]),
+                area: str(raw["vod_area"]),
+                kind: str(raw["vod_class"]),
+                score: str(raw["vod_score"])
             )
         }
+    }
+
+    private func normalizePic(_ pic: String) -> String {
+        let p = pic.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !p.isEmpty else { return "" }
+        if p.hasPrefix("//") { return "https:" + p }
+        if p.hasPrefix("http") { return p }
+        return p
     }
 
     // MARK: - 详情
@@ -173,10 +247,14 @@ final class APIClient {
         return VideoDetail(
             vodID: vodID,
             name: str(first["vod_name"]),
-            pic: str(first["vod_pic"]),
+            pic: normalizePic(str(first["vod_pic"])),
             content: cleanHTML(str(first["vod_content"])),
             episodes: parseEpisodes(playURL, preferred: playFrom),
-            playFrom: playFrom
+            playFrom: playFrom,
+            actor: str(first["vod_actor"]),
+            director: str(first["vod_director"]),
+            year: str(first["vod_year"]),
+            area: str(first["vod_area"])
         )
     }
 
@@ -216,6 +294,91 @@ final class APIClient {
             s = regex.stringByReplacingMatches(in: s, options: [], range: range, withTemplate: "")
         }
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: - 直播
+
+    /// 拉取直播源（支持 m3u 与 TVBox 的 txt 格式）
+    func loadLiveChannels(_ source: LiveSource) async throws -> [LiveChannel] {
+        guard let url = URL(string: source.url) else { throw APIError.badURL }
+        let data = try await fetchData(url)
+        let text = String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .isoLatin1)
+            ?? ""
+        guard !text.isEmpty else { throw APIError.parse("直播源内容为空") }
+        if text.contains("#EXTM3U") || text.contains("#EXTINF") {
+            return parseM3U(text, sourceName: source.name)
+        }
+        return parseTXTLive(text, sourceName: source.name)
+    }
+
+    private func parseM3U(_ text: String, sourceName: String) -> [LiveChannel] {
+        var channels: [LiveChannel] = []
+        var pendingName = ""
+        var pendingGroup = ""
+        var pendingLogo = ""
+
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { continue }
+            if line.hasPrefix("#EXTINF") {
+                pendingName = attribute(line, key: "tvg-name")
+                if pendingName.isEmpty {
+                    if let comma = line.lastIndex(of: ",") {
+                        pendingName = String(line[line.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
+                    }
+                }
+                pendingGroup = attribute(line, key: "group-title")
+                pendingLogo = attribute(line, key: "tvg-logo")
+            } else if line.hasPrefix("#") {
+                continue
+            } else if line.lowercased().hasPrefix("http") {
+                let name = pendingName.isEmpty ? "频道\(channels.count + 1)" : pendingName
+                channels.append(
+                    LiveChannel(
+                        name: name,
+                        url: line,
+                        group: pendingGroup.isEmpty ? "未分组" : pendingGroup,
+                        logo: pendingLogo,
+                        sourceName: sourceName
+                    )
+                )
+                pendingName = ""
+                pendingGroup = ""
+                pendingLogo = ""
+            }
+        }
+        return channels
+    }
+
+    private func attribute(_ line: String, key: String) -> String {
+        guard let range = line.range(of: key + "=\"") else { return "" }
+        let rest = line[range.upperBound...]
+        guard let end = rest.firstIndex(of: "\"") else { return "" }
+        return String(rest[..<end])
+    }
+
+    private func parseTXTLive(_ text: String, sourceName: String) -> [LiveChannel] {
+        var channels: [LiveChannel] = []
+        var currentGroup = "未分组"
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            if line.contains("#genre#") {
+                currentGroup = line.components(separatedBy: "#genre#").first?
+                    .trimmingCharacters(in: .whitespaces) ?? currentGroup
+                continue
+            }
+            let parts = line.components(separatedBy: ",")
+            guard parts.count >= 2 else { continue }
+            let name = parts[0].trimmingCharacters(in: .whitespaces)
+            let link = parts[1...].joined(separator: ",").trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty, link.lowercased().hasPrefix("http") else { continue }
+            channels.append(
+                LiveChannel(name: name, url: link, group: currentGroup, sourceName: sourceName)
+            )
+        }
+        return channels
     }
 
     // MARK: - 类型转换

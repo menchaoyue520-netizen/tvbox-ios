@@ -5,14 +5,17 @@ struct ContentView: View {
 
     var body: some View {
         TabView {
-            NavigationStack { SiteListView() }
-                .tabItem { Label("站点", systemImage: "antenna.radiowaves.left.and.right") }
+            NavigationStack { HomeView() }
+                .tabItem { Label("站点", systemImage: "square.grid.2x2") }
 
-            NavigationStack { FavoritesView() }
-                .tabItem { Label("收藏", systemImage: "heart") }
+            NavigationStack { SearchHomeView() }
+                .tabItem { Label("搜索", systemImage: "magnifyingglass") }
 
-            NavigationStack { HistoryView() }
-                .tabItem { Label("历史", systemImage: "clock") }
+            NavigationStack { LiveView() }
+                .tabItem { Label("直播", systemImage: "dot.radiowaves.left.and.right") }
+
+            NavigationStack { LibraryView() }
+                .tabItem { Label("我的", systemImage: "person.crop.circle") }
 
             NavigationStack { SettingsView() }
                 .tabItem { Label("设置", systemImage: "gearshape") }
@@ -28,9 +31,9 @@ struct ContentView: View {
     }
 }
 
-// MARK: - 站点列表
+// MARK: - 首页：按仓分组展示站点
 
-struct SiteListView: View {
+struct HomeView: View {
     @EnvironmentObject var store: AppStore
     @State private var showAdd = false
 
@@ -38,9 +41,9 @@ struct SiteListView: View {
         List {
             if store.sites.isEmpty {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 10) {
                         Text("还没有源配置").font(.headline)
-                        Text("TVBox 本身是空壳，需要添加一个 JSON 源配置文件才能看到内容。")
+                        Text("TVBox 是空壳，添加一个 JSON 配置后才会出现站点。支持单仓 `sites`、多仓 `urls` 和 `lives` 直播源。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -53,26 +56,53 @@ struct SiteListView: View {
                     }
                 }
             } else {
-                Section("站点") {
-                    ForEach(store.sites) { site in
-                        NavigationLink {
-                            CategoryView(site: site)
-                        } label: {
-                            SiteRow(site: site, selected: store.selectedKey == site.key)
+                ForEach(store.groupedSites()) { group in
+                    Section {
+                        ForEach(group.sites) { site in
+                            NavigationLink {
+                                CategoryView(site: site)
+                            } label: {
+                                SiteRow(site: site)
+                            }
+                            .disabled(!site.supported || !site.enabled)
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    store.removeSite(site)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                                Button {
+                                    store.toggleEnabled(site)
+                                } label: {
+                                    Label(site.enabled ? "停用" : "启用",
+                                          systemImage: site.enabled ? "pause.circle" : "play.circle")
+                                }
+                                .tint(site.enabled ? .orange : .green)
+                            }
                         }
-                        .disabled(!site.supported)
+                    } header: {
+                        HStack {
+                            Text(group.name)
+                            Spacer()
+                            Text("\(group.sites.filter { $0.enabled }.count)/\(group.sites.count)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
         }
         .navigationTitle("TVBox")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showAdd = true
-                } label: {
-                    Image(systemName: "plus")
+            ToolbarItem(placement: .topBarLeading) {
+                if !store.liveSources.isEmpty {
+                    Label("\(store.liveSources.count) 个直播源", systemImage: "tv")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showAdd = true } label: { Image(systemName: "plus") }
             }
         }
         .sheet(isPresented: $showAdd) {
@@ -83,21 +113,20 @@ struct SiteListView: View {
 
 private struct SiteRow: View {
     let site: Site
-    let selected: Bool
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "tv")
+            Image(systemName: site.supported ? "tv.fill" : "xmark.octagon")
                 .foregroundStyle(site.supported ? Color.accentColor : Color.gray)
             VStack(alignment: .leading, spacing: 3) {
-                Text(site.name).font(.headline)
-                Text(site.supported ? "JSON 接口" : "XML 接口（暂不支持）")
+                Text(site.name).font(.headline).lineLimit(1)
+                Text(site.supported ? (site.enabled ? "JSON 接口" : "已停用") : "XML 接口（暂不支持）")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            if selected {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            if !site.enabled {
+                Image(systemName: "pause.circle").foregroundStyle(.orange)
             }
         }
     }
@@ -117,14 +146,14 @@ struct AddConfigView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("https://example.com/api.json", text: $urlText)
+                    TextField("https://example.com/config.json", text: $urlText)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                 } header: {
                     Text("从网络地址导入")
                 } footer: {
-                    Text("填一个 TVBox 格式的配置地址，形如 {\"sites\":[{...}]}。")
+                    Text("单仓、多仓都行：多仓配置（含 urls 字段）会自动展开子仓，一次导入多个站点分组。")
                 }
 
                 Section {
@@ -132,10 +161,7 @@ struct AddConfigView: View {
                         Task { await loadFromURL() }
                     } label: {
                         if busy {
-                            HStack {
-                                ProgressView()
-                                Text("正在拉取…")
-                            }
+                            HStack { ProgressView(); Text("正在拉取…") }
                         } else {
                             Label("拉取并导入", systemImage: "arrow.down.circle")
                         }
@@ -145,10 +171,12 @@ struct AddConfigView: View {
 
                 Section {
                     TextEditor(text: $jsonText)
-                        .frame(minHeight: 140)
+                        .frame(minHeight: 150)
                         .font(.system(.footnote, design: .monospaced))
                 } header: {
                     Text("或直接粘贴 JSON")
+                } footer: {
+                    Text("支持 {\"sites\":[…]} 与 {\"lives\":[…]}。纯多仓 {\"urls\":[…]} 请改用上面的地址方式导入。")
                 }
 
                 Section {
@@ -159,8 +187,6 @@ struct AddConfigView: View {
                         Label("导入这段 JSON", systemImage: "doc.text")
                     }
                     .disabled(jsonText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                } footer: {
-                    Text("只建议导入你自己有权限使用的源。客户端不含任何影视资源。")
                 }
             }
             .navigationTitle("添加源")
