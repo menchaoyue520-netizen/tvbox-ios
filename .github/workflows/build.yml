@@ -1,5 +1,7 @@
-name: Build IPA
+name: build-ipa
 
+# 在 GitHub 上点一下就能出一个未签名 IPA，下载后用 Sideloadly / AltStore 自签安装。
+# 用法：推到仓库 → Actions 页 → build-ipa → Run workflow → 下载 Artifacts。
 on:
   push:
   workflow_dispatch:
@@ -8,36 +10,46 @@ jobs:
   build:
     runs-on: macos-14
     steps:
-      - name: 拉取代码
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: 安装 XcodeGen
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: 生成 Xcode 工程
-        run: xcodegen generate
+      - name: Generate Xcode project
+        run: xcodegen generate && ls -la
 
-      - name: 编译（不签名）
+      - name: Build (no codesign)
         run: |
+          set -o pipefail
           xcodebuild \
             -project TVBox.xcodeproj \
-            -scheme TVBox \
-            -sdk iphoneos \
+            -target TVBox \
             -configuration Release \
+            -sdk iphoneos \
             -derivedDataPath build \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
             build
 
-      - name: 打包成 ipa
+      - name: Package IPA
         run: |
+          set -e
+          APP_PATH="build/Build/Products/Release-iphoneos/TVBox.app"
+          ls -la "$(dirname "$APP_PATH")"
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/TVBox.app Payload/
-          zip -qry TVBox.ipa Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry TVBox-unsigned.ipa Payload
+          ls -lh TVBox-unsigned.ipa
 
-      - name: 上传产物
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: TVBox-ipa
-          path: TVBox.ipa
+          name: TVBox-unsigned-ipa
+          path: TVBox-unsigned.ipa
+          retention-days: 14
