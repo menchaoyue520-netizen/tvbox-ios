@@ -1,0 +1,51 @@
+workflows:
+  ios-unsigned:
+    name: TVBox 未签名 IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      xcode: latest
+      vars:
+        XCODE_PROJECT: "TVBox.xcodeproj"
+        XCODE_SCHEME: "TVBox"
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: "*"
+          include: true
+    scripts:
+      - name: 安装 XcodeGen 并生成工程
+        script: |
+          set -e
+          brew install xcodegen
+          xcodegen generate
+
+      - name: 编译（不签名）
+        script: |
+          set -e
+          xcodebuild \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$CM_BUILD_DIR/build" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: 打包成 ipa
+        script: |
+          set -e
+          rm -rf Payload TVBox.ipa
+          mkdir -p Payload
+          cp -R "$CM_BUILD_DIR/build/Build/Products/Release-iphoneos/TVBox.app" Payload/
+          zip -qry TVBox.ipa Payload
+          ls -lh TVBox.ipa
+
+    artifacts:
+      - TVBox.ipa
+      - "*.ipa"
